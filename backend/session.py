@@ -8,6 +8,7 @@ import mediapipe as mp
 import numpy as np
 
 from scoring_engine import DEFAULT_THRESHOLDS, ScoringEngine, load_choreography
+from backend.routine import RoutineScorer, live_directions, read_routine
 from backend.game_logic import (
     find_current_and_upcoming,
     landmarks_to_pixels,
@@ -35,20 +36,20 @@ class Feedback:
 
 
 class GameSession:
-    def __init__(self, scoring_chart: str, choreo_chart: str):
+    def __init__(self, scoring_chart: str, choreo_chart: str, media_clock: bool = False, grouped: bool = False):
+        self.media_clock = media_clock
         self.scoring_chart_path = scoring_chart
         self.choreo_chart_path = choreo_chart
 
-        self.scoring_moves = load_choreography(scoring_chart)
-        self.display_moves = load_choreography(choreo_chart)
+        self.routine = None
+        if grouped:
+            guide = read_routine(choreo_chart) if choreo_chart != scoring_chart else None
+            self.routine = RoutineScorer(*read_routine(scoring_chart), guide=guide)
+        self.scoring_moves = [] if grouped else load_choreography(scoring_chart)
+        self.display_moves = [] if media_clock else load_choreography(choreo_chart)
         self.display_start_times = [m.start_ms for m in self.display_moves]
 
-        self.scorer = ScoringEngine(
-            moves=self.scoring_moves,
-            window_half_ms=WINDOW_HALF_MS,
-            thresholds=DEFAULT_THRESHOLDS,
-            tie_breaker="closest",
-        )
+        self._reset_scorer()
 
         self.state = "idle"
         self.game_ts_ms = 0
@@ -75,6 +76,9 @@ class GameSession:
             self._landmarker = None
 
     def _reset_scorer(self):
+        if self.routine:
+            self.routine.reset()
+            return
         self.scorer = ScoringEngine(
             moves=self.scoring_moves,
             window_half_ms=WINDOW_HALF_MS,
@@ -82,13 +86,22 @@ class GameSession:
             tie_breaker="closest",
         )
 
-    def command(self, action: str):
-        if action == "start":
+    def command(self, action: str, media_ms=None):
+        if action == "finish" and self.state in ("running", "paused"):
+            if self.routine:
+                end = media_ms if type(media_ms) is int else self.game_ts_ms
+                self.routine.update(end, finish=True)
+                self.total_points = self.routine.points
+            else:
+                self._award(self.scorer.finalize_all())
+            self.state = "finished"
+        elif action == "start":
             self._reset_scorer()
             self.feedback = None
             self.total_points = 0
-            self.state = "countdown"
-            self.countdown_deadline = time.monotonic() + START_COUNTDOWN_MS / 1000.0
+            self.state = "running" if self.media_clock else "countdown"
+            if not self.media_clock:
+                self.countdown_deadline = time.monotonic() + START_COUNTDOWN_MS / 1000.0
             self.game_ts_ms = 0
         elif action == "pause" and self.state == "running":
             self.state = "paused"
@@ -120,17 +133,34 @@ class GameSession:
         elif self.state == "running":
             self.game_ts_ms = int((time.monotonic() - self.running_zero_monotonic) * 1000)
 
-    def process_frame(self, image_b64: str):
+    def _award(self, results):
+        for res in results:
+            if res.tier == "miss":
+                continue
+            self.total_points += max(0, round(res.best_score))
+            self.feedback = Feedback(res.tier, res.name, res.best_score, self.game_ts_ms + 1000)
+
+    def process_frame(self, image_b64: str, media_ms: int | None = None):
         frame_bgr = self._decode_image(image_b64)
         if frame_bgr is None:
             return {"error": "invalid_frame"}
 
-        self._tick_state()
+        # Capture time, not WebSocket arrival time, determines the scoring window.
+        # A repeated timestamp during buffering must not count as a stable pose.
+        score_frame = self.state == "running"
+        if self.media_clock:
+            if score_frame and type(media_ms) is int and media_ms > self.game_ts_ms:
+                self.game_ts_ms = media_ms
+            else:
+                score_frame = False
+        else:
+            self._tick_state()
+            score_frame = self.state == "running"
 
         frame_rgb = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2RGB)
         mp_image = mp.Image(image_format=mp.ImageFormat.SRGB, data=frame_rgb)
 
-        self._mp_ts_ms += 33
+        self._mp_ts_ms = max(self._mp_ts_ms + 1, int(time.monotonic() * 1000))
         result = self._landmarker.detect_for_video(mp_image, self._mp_ts_ms)
 
         landmarks_payload = None
@@ -139,29 +169,35 @@ class GameSession:
             lm = result.pose_landmarks[0]
             landmarks_payload = [{"x": p.x, "y": p.y, "z": p.z, "v": p.visibility} for p in lm]
             h, w = frame_bgr.shape[:2]
-            live_pts = landmarks_to_pixels(lm, w, h)
-            live_emb = pose_embedding(live_pts)
+            if self.routine:
+                live_emb = live_directions(lm, w / h)
+            else:
+                live_emb = pose_embedding(landmarks_to_pixels(lm, w, h))
 
-        if self.state == "running" and live_emb is not None and self.scoring_moves:
+        if self.routine:
+            if score_frame:
+                self.routine.update(self.game_ts_ms, live_emb)
+                self.total_points = self.routine.points
+            return {**self.routine.summary(), "pose_landmarks": landmarks_payload}
+
+        if score_frame and live_emb is not None and self.scoring_moves:
             finalized = self.scorer.update(
                 ts_ms=self.game_ts_ms,
                 live_emb=live_emb,
                 similarity_fn=pose_similarity,
             )
-            for res in finalized:
-                tier_lower = (res.tier or "").lower()
-                if tier_lower != "miss":
-                    gained = max(0, int(round(res.best_score)))
-                    self.total_points += gained
-                    self.feedback = Feedback(
-                        tier=tier_lower,
-                        move_name=res.name,
-                        move_score=res.best_score,
-                        show_until_ms=self.game_ts_ms + 1000,
-                    )
+            self._award(finalized)
 
         if self.feedback and self.game_ts_ms > self.feedback.show_until_ms:
             self.feedback = None
+
+        if self.media_clock:
+            # The player already holds the chart. Avoid streaming it again per frame.
+            return {
+                "total_points": self.total_points,
+                "feedback": vars(self.feedback) if self.feedback else None,
+                "pose_landmarks": landmarks_payload,
+            }
 
         if self.display_moves:
             if self.state in ("running", "paused"):
