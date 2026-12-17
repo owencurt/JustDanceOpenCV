@@ -1,296 +1,178 @@
-# JustDanceOpenCV
+<div align="center">
 
-A lightweight **Just Dance-style prototype** powered by **MediaPipe BlazePose**.
+# GROOVE ✦
 
-This repository now supports two runtimes:
+### Your videos. Your moves. Your dance floor.
 
-1. **Legacy desktop gameplay** (`python blazepose_webcam.py`) for OpenCV-window playback.
-2. **New browser runtime** (frontend + Python backend), where the full game experience is used in the browser.
+A camera-powered dance game that turns a video into a playable routine.
+Follow along in your browser, see your moves come to life, and get scored as you dance.
 
----
+**React + Vite** · **Python + FastAPI** · **MediaPipe + OpenCV**
 
-## What changed architecturally
+[Get started](#get-started) · [How it works](#how-it-works) · [Tech stack](#tech-stack) · [Controls](#controls)
 
-The project was refactored from a single OpenCV desktop loop into a **web-friendly split architecture**:
-
-- **Frontend (React + Vite)**
-  - Runs in the browser.
-  - Owns webcam capture (`getUserMedia`) and UI rendering.
-  - Sends compressed webcam frames to backend over WebSocket.
-  - Draws gameplay HUD (score, tiers, current pose, upcoming poses, webcam PiP).
-
-- **Backend (FastAPI + MediaPipe + existing scoring engine)**
-  - Keeps pose detection and scoring in Python.
-  - Reuses the existing `scoring_engine.py` behavior and thresholds.
-  - Maintains game state (idle/countdown/running/paused), move finalization, and point accumulation.
-  - Streams per-frame results back to frontend.
-
-This preserves core gameplay logic while making the UI easier to style and iterate going forward.
+</div>
 
 ---
 
-## New project structure overview
+## See it in action
+
+**Demo video coming soon.** The demo will show a video being turned into a routine, followed by a dance with live camera tracking and scoring.
+
+## Make any room a dance floor
+
+Groove is a Just Dance-inspired prototype built around a simple idea: bring your own dance video and play along. Upload a clip, let Groove map the dancer's poses, and follow the routine on screen. Turn on your camera to get feedback as you move, or practice without a score.
+
+- **Bring your own video.** Groove analyzes one dancer and automatically creates a choreography chart.
+- **Dance with feedback.** See your camera and tracked skeleton alongside move ratings, streaks, stars, and a running score.
+- **Follow the next move.** On-screen pose guides show the current movement and what's coming up. Gold moves count double.
+- **Build a local library.** Successfully analyzed videos and charts appear in **My songs**, ready to play again.
+- **Make it yours.** Switch between video and pose guide, select saved charts, download generated choreography, or practice without scoring.
+
+## How it works
 
 ```text
-.
-├── backend/
-│   ├── __init__.py
-│   ├── game_logic.py          # Shared pose embedding/similarity helpers
-│   ├── main.py                # FastAPI app + API/WS endpoints
-│   └── session.py             # Per-WebSocket game session state
-├── frontend/
-│   ├── index.html
-│   ├── package.json
-│   ├── vite.config.js
-│   └── src/
-│       ├── App.jsx            # Browser gameplay UI + webcam loop
-│       ├── main.jsx
-│       └── styles.css
-├── charts/
-│   ├── ymca.json
-│   └── ymca_extra.json
-├── blazepose_webcam.py        # Legacy desktop runtime (kept)
-├── pose_author_editor.py      # Existing chart authoring editor (kept)
-├── scoring_engine.py          # Existing scoring logic (reused)
-├── run_browser_dev.sh         # Convenience script to run backend + frontend
-└── requirements.txt
+  Dance video                 Your webcam
+       │                           │
+       ▼                           ▼
+  OpenCV decodes frames       Browser captures frames
+       │                           │
+       ▼                           ▼
+  MediaPipe tracks poses ──► Compare movement and timing
+       │                           │
+       ▼                           ▼
+  Choreography chart          Ratings, score & stars
 ```
 
----
+Groove samples poses from the uploaded video and groups them into movements. During play, the browser sends camera frames and the current playback time to the local Python server. MediaPipe tracks the player, and the scoring system compares their pose and movement against the routine. The browser displays the result as each move finishes.
 
-## Dependencies
+For the best results, use a video with one dancer whose arms, torso, and legs stay visible. Crowds, cuts, and occluded limbs can make tracking less reliable. H.264 MP4 with AAC audio is a good starting format; videos can be up to **2 GiB** and **30 minutes**. If analysis doesn't work, you can still choose **Skip and practice**.
 
-### Python dependencies
-Install from `requirements.txt`:
+## Get started
 
-- `opencv-python`
-- `numpy`
-- `mediapipe`
-- `PyQt6` (needed for existing desktop authoring editor)
-- `fastapi`
-- `uvicorn[standard]`
+### What you'll need
 
-### Frontend dependencies
-Defined in `frontend/package.json`:
+- Python 3 and Node.js with npm
+- A modern browser and, for scoring, a webcam
+- A dance video playable by both your browser and OpenCV
+- The MediaPipe Pose Landmarker **Full** model (downloaded below)
 
-- `react`
-- `react-dom`
-- `vite`
-- `@vitejs/plugin-react`
+### 1. Set up the project
 
-### Model asset (required)
-You still need:
+```bash
+git clone https://github.com/owencurt/JustDanceOpenCV.git
+cd JustDanceOpenCV
+
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements.txt
+
+cd frontend
+npm install
+cd ..
+```
+
+On Windows, create the environment with `py -m venv .venv` and activate it in PowerShell with `.\.venv\Scripts\Activate.ps1`. Use `python` in place of `python3` where needed.
+
+### 2. Download the pose model
+
+Download the [MediaPipe Pose Landmarker Full model](https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_full/float16/1/pose_landmarker_full.task) and place it at:
 
 ```text
 models/pose_landmarker_full.task
 ```
 
----
+The model is needed for automatic choreography and camera scoring. It is not included in the repository.
 
-## Backend setup instructions
+### 3. Start Groove
 
-### 1) Create/activate Python virtual environment
-
-**macOS/Linux**
-```bash
-python3 -m venv .venv
-source .venv/bin/activate
-```
-
-**Windows (PowerShell)**
-```powershell
-py -m venv .venv
-.\.venv\Scripts\Activate.ps1
-```
-
-### 2) Install Python dependencies
-
-```bash
-pip install --upgrade pip
-pip install -r requirements.txt
-```
-
-### 3) Run backend
-
-```bash
-uvicorn backend.main:app --host 127.0.0.1 --port 8000 --reload
-```
-
-API sanity check:
-
-```bash
-curl http://127.0.0.1:8000/api/health
-```
-
----
-
-## Frontend setup instructions
-
-In a second terminal:
-
-```bash
-cd frontend
-npm install
-npm run dev -- --host 127.0.0.1 --port 5173
-```
-
-Then open:
-
-```text
-http://127.0.0.1:5173
-```
-
----
-
-## How to run locally now (recommended flow)
-
-### Option A (two terminals)
-1. Terminal 1: run backend (`uvicorn ...`).
-2. Terminal 2: run frontend (`npm run dev ...`).
-3. Open `http://127.0.0.1:5173`.
-4. Allow camera access in browser.
-5. Use on-screen buttons: **Start / Pause / Resume / Reset**.
-
-### Option B (single command helper)
+On macOS or Linux, start both servers with:
 
 ```bash
 ./run_browser_dev.sh
 ```
 
-This starts backend first, then frontend dev server.
+Open **[http://127.0.0.1:5173](http://127.0.0.1:5173)**. Stop the servers with `Ctrl+C`.
 
----
+<details>
+<summary>Run the servers separately (including Windows)</summary>
 
-## Environment variables / config
-
-No required environment variables were introduced for default local use.
-
-Current defaults:
-- Backend port: `8000`
-- Frontend dev port: `5173`
-- Default scoring chart: `charts/ymca.json`
-- Default display chart: `charts/ymca_extra.json`
-- Pose model path: `models/pose_landmarker_full.task`
-
-If you need different charts, use the chart selectors in the browser UI.
-
----
-
-## Webcam access in browser version
-
-- Webcam permission is requested by the browser via `navigator.mediaDevices.getUserMedia`.
-- Browser captures frames and sends JPEG-compressed images over WebSocket to backend.
-- Backend runs MediaPipe pose detection + scoring and returns per-frame state.
-- Frontend renders:
-  - target pose,
-  - upcoming poses,
-  - live mirrored PiP webcam + detected skeleton,
-  - score/tier/status overlays.
-
----
-
-## Preserved functionality
-
-The browser version keeps the core gameplay behavior:
-
-- Webcam-driven pose detection.
-- Pose-angle embedding and similarity scoring.
-- Existing `ScoringEngine` move-window logic and thresholds.
-- Tier results (`perfect/great/good/ok/miss`) and score accumulation.
-- Reference move handling via chart JSON (`pose.norm_xy` + `pose.angles`).
-- Gameplay state flow (`idle → countdown → running → paused/reset`).
-
-Legacy scripts are still present for compatibility:
-- `blazepose_webcam.py`
-- `pose_author_editor.py`
-
----
-
-## Chart media (new)
-
-Browser gameplay now supports synchronized audio playback from a chart-associated MP4 file.
-
-### Chart JSON field
-
-Add a media field at the chart root:
-
-```json
-{
-  "schema_version": 2,
-  "title": "YMCA",
-  "media_path": "charts/video_path.mp4",
-  "moves": [ ... ]
-}
-```
-
-- `media_path` is the preferred field (source of truth).
-- `video_path` is still read as a backward-compatible fallback.
-- If a chart has no media field, gameplay still runs silently.
-
-### Where to place media files
-
-- Put media files under `charts/` (for example: `charts/video_path.mp4`).
-- Backend serves that folder at `/charts/*`, and frontend uses that URL during gameplay.
-- In local dev, Vite proxies `/charts` to the backend.
-
-### Audio controls
-
-- Browser UI now includes an **Audio: On/Off** toggle in the toolbar.
-- Default is **Audio On**.
-- Turning audio off pauses chart media immediately while gameplay/scoring continues.
-- Turning audio on seeks to the current game timestamp and resumes playback so timing stays aligned.
-
-### Timing + autoplay behavior
-
-- Gameplay timing remains driven by backend game clock (`game_ts_ms`).
-- Frontend continuously syncs media playback position to that clock to avoid drift.
-- Frame-upload flow now resets its in-flight send lock on WebSocket reconnect/close so countdown can always progress into running state after reconnects or chart changes.
-- If autoplay is blocked by browser policy, use a user interaction (for example Audio toggle, Start/Resume) and then resume; gameplay still runs even if audio cannot start.
-
----
-
-## Known limitations / follow-up recommendations
-
-1. **Network hop in local loop:**
-   Webcam frames now cross browser → backend WebSocket, so latency depends on frame size/FPS and CPU.
-   - Current frontend sends ~15 FPS at 640x360 JPEG for practical responsiveness.
-
-2. **Pose rendering parity:**
-   The browser UI reproduces layout/functionality but not pixel-identical OpenCV visuals.
-
-3. **Production deployment hardening:**
-   For production, add:
-   - auth/session limits,
-   - structured logging,
-   - configurable CORS,
-   - HTTPS and secure WSS.
-
----
-
-## Legacy desktop usage (still available)
+From the project root, with the Python environment activated:
 
 ```bash
-python blazepose_webcam.py
+uvicorn backend.main:app --host 127.0.0.1 --port 8000 --reload
 ```
 
-And pose authoring editor:
+In a second terminal:
 
 ```bash
-python pose_author_editor.py
+cd frontend
+npm run dev -- --host 127.0.0.1 --port 5173
 ```
 
----
+</details>
 
-## Quick validation commands
+### 4. Play
+
+1. Select **Upload video** and choose a dance clip. Wait for Groove to map the moves, or skip analysis to practice without scoring.
+2. Select **Enable camera** and allow access if you want to be scored.
+3. Select **Start dancing** and mirror the dancer on screen.
+4. Find your analyzed videos under **My songs** the next time you play.
+
+A fresh checkout includes example choreography charts, but not their video. You can practice those poses silently or upload your own video.
+
+## Controls
+
+| Key | Action |
+| :---: | --- |
+| `Space` | Play or pause |
+| `M` | Mute or unmute |
+| `R` | Reset |
+| `F` | Toggle fullscreen |
+
+Use the timeline to seek; seeking or changing charts resets the score. In **Settings**, you can toggle the countdown, show the pose guide in place of the video, choose choreography, and download an automatically generated chart.
+
+## Tech stack
+
+| Layer | Tools | What they do |
+| --- | --- | --- |
+| **Frontend** | React, Vite, JavaScript | Game interface, video playback, camera capture, pose guides, and HUD |
+| **Backend** | Python, FastAPI, WebSockets | Local API, video analysis, game sessions, and real-time scoring |
+| **Computer vision** | MediaPipe BlazePose, OpenCV | Pose landmark detection and video decoding |
+| **Scoring** | NumPy, Python | Pose comparison, movement grouping, timing, and ratings |
+
+The browser and backend communicate over WebSockets for analysis and live scoring. Playback time accompanies each camera frame so scoring follows the video rather than an independent clock.
+
+<details>
+<summary>Explore the project</summary>
+
+```text
+backend/              FastAPI endpoints, video analysis, sessions, and scoring
+frontend/src/         React player, library, camera, guides, and controls
+charts/               Example choreography charts
+models/               Local pose model (download separately)
+run_browser_dev.sh    Start the local development servers
+```
+
+Run the project checks from the repository root:
 
 ```bash
-python -m py_compile backend/main.py backend/session.py backend/game_logic.py scoring_engine.py blazepose_webcam.py pose_author_editor.py
-python -m compileall backend
+python -m unittest discover -s tests -v
 cd frontend && npm run build
 ```
 
+</details>
+
+## Local data & privacy
+
+Uploaded videos, generated charts, metadata, and cover images are saved under `.groove/charts/` on the machine running the server; that folder is ignored by Git. Saved videos use disk space in addition to their charts and covers. With the camera enabled, compressed frames are sent to the local Python server for scoring. Groove does not request microphone access.
+
+The development server is intended for local use. Anyone who can access the backend can browse and play its saved library, so keep it bound to your own machine.
+
 ---
 
-## License
+<div align="center">
 
-No license file is currently present in this repository.
+Built for the joy of moving. ✦
+
+</div>
