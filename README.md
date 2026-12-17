@@ -15,9 +15,9 @@ Play along in your browser with webcam pose tracking and per-move scoring.
 
 ## See it in action
 
-[![Watch the gameplay demo](docs/demo-preview.jpg)](https://github.com/owencurt/JustDanceOpenCV/blob/main/docs/demo.mp4)
+[![Watch the gameplay demo](docs/demo-preview.jpg)](https://youtu.be/7_8x2CX5UI8)
 
-[Watch the 34-second demo](https://github.com/owencurt/JustDanceOpenCV/blob/main/docs/demo.mp4) — webcam tracking, automatic choreography, gold moves, and live scoring. The final score is illustrative.
+[Watch the 34-second demo](https://youtu.be/7_8x2CX5UI8) — webcam tracking, automatic choreography, gold moves, and live scoring. The final score is illustrative.
 
 ## About the project
 
