@@ -1,4 +1,4 @@
-import sys, os, json, time, math
+import sys, os, json, math
 os.environ["GLOG_minloglevel"] = "2"      # 0=INFO,1=WARNING,2=ERROR,3=FATAL
 os.environ["TF_CPP_MIN_LOG_LEVEL"] = "2"  # silence TensorFlow/TFLite C++ INFO/WARN
 
@@ -20,7 +20,7 @@ from PyQt6 import QtCore, QtGui, QtWidgets
 import mediapipe as mp
 
 from PyQt6.QtCore import QUrl
-from PyQt6.QtMultimedia import QMediaPlayer, QAudioOutput
+from PyQt6.QtMultimedia import QMediaPlayer, QAudioOutput, QVideoSink
 
 
 # ------------ Config ------------
@@ -126,9 +126,6 @@ class VideoCanvas(QtWidgets.QWidget):
         super().__init__(parent)
         self.setMouseTracking(True)
         self.cap = None
-        self.timer = QtCore.QTimer(self)
-        self.timer.timeout.connect(self._tick)
-        self.playing = False
         self.frame_bgr = None
         self.frame_size = (1280, 720)
         self.current_ms = 0
@@ -146,47 +143,39 @@ class VideoCanvas(QtWidgets.QWidget):
         self.offset_ms = DEFAULT_OFFSET_MS
 
     def load_video(self, path: str):
+        cap = cv2.VideoCapture(path)
+        ok, frame = cap.read()
+        if not ok:
+            cap.release()
+            self.requestStatus.emit("Could not read the video.")
+            return False
         if self.cap:
             self.cap.release()
-        self.cap = cv2.VideoCapture(path)
-        if not self.cap.isOpened():
-            self.requestStatus.emit("Failed to open video.")
-            return
+        self.cap = cap
         self.video_path = path
         self.video_fps = self.cap.get(cv2.CAP_PROP_FPS) or 30
         self.current_ms = 0
-        self.cap.set(cv2.CAP_PROP_POS_MSEC, 0)
-        ok, frame = self.cap.read()
-        if ok:
-            self.frame_bgr = frame
-            self.frame_size = (frame.shape[1], frame.shape[0])
-            self.update()
-            self.requestStatus.emit(f"Loaded {os.path.basename(path)} ({self.frame_size[0]}x{self.frame_size[1]} @ {self.video_fps:.1f} fps)")
-        else:
-            self.requestStatus.emit("Could not read first frame.")
-
-    def toggle_play(self):
-        if not self.cap: return
-        self.playing = not self.playing
-        if self.playing:
-            self.timer.start(int(1000 / max(1, self.video_fps)))
-        else:
-            self.timer.stop()
+        self.frame_bgr = frame
+        self.frame_size = (frame.shape[1], frame.shape[0])
+        self.update()
+        self.requestStatus.emit(f"Loaded {os.path.basename(path)} ({self.frame_size[0]}x{self.frame_size[1]} @ {self.video_fps:.1f} fps)")
+        return True
 
     def set_pose_from_norm(self, norm_xy_str: Dict[str, List[float]]):
         """Accepts pose.norm_xy (strings -> [x,y]) and applies to the overlay."""
         self.norm_xy = {int(k): (float(v[0]), float(v[1])) for k, v in norm_xy_str.items()}
         self.update()
 
-    def _tick(self):
-        if not self.cap: return
-        ok, frame = self.cap.read()
-        if not ok:
-            self.playing = False
-            self.timer.stop()
+    def show_video_frame(self, frame):
+        # Qt presents decoded frames on the same clock as its audio output.
+        image = frame.toImage().convertToFormat(QtGui.QImage.Format.Format_BGR888)
+        if image.isNull():
             return
-        self.frame_bgr = frame
-        self.current_ms = int(self.cap.get(cv2.CAP_PROP_POS_MSEC))
+        pixels = image.constBits().asstring(image.sizeInBytes())
+        rows = np.frombuffer(pixels, dtype=np.uint8).reshape(image.height(), image.bytesPerLine())
+        self.frame_bgr = rows[:, :image.width() * 3].reshape(image.height(), image.width(), 3)
+        if frame.startTime() >= 0:
+            self.current_ms = frame.startTime() // 1000
         self.update()
         self.frameChanged.emit()
 
@@ -244,6 +233,12 @@ class VideoCanvas(QtWidgets.QWidget):
         phase = (ms - self.offset_ms) % beat_ms
         return (phase <= tol_ms) or (beat_ms - phase <= tol_ms)
 
+    def _video_bounds(self):
+        # Match the top-left anchored, aspect-fitted pixmap for painting and dragging.
+        width, height = self.frame_size
+        scale = min(self.width() / width, self.height() / height)
+        return max(1, round(width * scale)), max(1, round(height * scale))
+
     def paintEvent(self, e: QtGui.QPaintEvent):
         painter = QtGui.QPainter(self)
         painter.setRenderHints(
@@ -264,7 +259,8 @@ class VideoCanvas(QtWidgets.QWidget):
             pen = QtGui.QPen(QtGui.QColor(255, 255, 0, 180), 8)
             painter.setPen(pen)
             painter.setBrush(QtCore.Qt.BrushStyle.NoBrush)
-            painter.drawRect(4, 4, self.width()-8, self.height()-8)
+            width, height = self._video_bounds()
+            painter.drawRect(4, 4, width - 8, height - 8)
 
         # Current time text
         painter.setPen(QtGui.QPen(QtGui.QColor(255,255,255,220), 1))
@@ -273,7 +269,7 @@ class VideoCanvas(QtWidgets.QWidget):
         # Pose overlay
         if self.norm_xy:
             # map norm_xy -> widget coords
-            Ww, Hw = self.width(), self.height()
+            Ww, Hw = self._video_bounds()
             pts = {i:(int(self.norm_xy[i][0]*Ww), int(self.norm_xy[i][1]*Hw)) for i in self.norm_xy}
 
             # bones
@@ -294,7 +290,7 @@ class VideoCanvas(QtWidgets.QWidget):
     def mousePressEvent(self, ev: QtGui.QMouseEvent):
         if not self.norm_xy: return
         x, y = ev.position().x(), ev.position().y()
-        Ww, Hw = self.width(), self.height()
+        Ww, Hw = self._video_bounds()
         # find nearest joint within radius
         best = None; best_d2 = self.drag_radius**2
         for i,(nx,ny) in self.norm_xy.items():
@@ -306,7 +302,7 @@ class VideoCanvas(QtWidgets.QWidget):
 
     def mouseMoveEvent(self, ev: QtGui.QMouseEvent):
         if self.drag_index is None or not self.norm_xy: return
-        Ww, Hw = self.width(), self.height()
+        Ww, Hw = self._video_bounds()
         nx = max(0.0, min(1.0, ev.position().x()/Ww))
         ny = max(0.0, min(1.0, ev.position().y()/Hw))
         self.norm_xy[self.drag_index] = (nx, ny)
@@ -397,10 +393,15 @@ class MainWindow(QtWidgets.QMainWindow):
         self.autofill_jitter = QtWidgets.QSpinBox(); self.autofill_jitter.setRange(0, 80); self.autofill_jitter.setValue(0)  # ms sampled around each beat
         self.autofill_clear_chk = QtWidgets.QCheckBox("Clear existing moves first"); self.autofill_clear_chk.setChecked(False)
 
-        # Audio player
+        # One decoder and clock for video and audio during playback.
         self.audio_output = QAudioOutput()
         self.player = QMediaPlayer()
         self.player.setAudioOutput(self.audio_output)
+        self.video_sink = QVideoSink(self)
+        self.player.setVideoSink(self.video_sink)
+        self.video_sink.videoFrameChanged.connect(self._present_frame)
+        self.player.mediaStatusChanged.connect(self._media_status)
+        self.player.errorOccurred.connect(lambda _, message: self.status.showMessage(message))
         self.audio_output.setVolume(0.75)  # 75% volume to start
 
         # Right panel: controls
@@ -438,7 +439,6 @@ class MainWindow(QtWidgets.QMainWindow):
         self.btn_prev_beat = QtWidgets.QPushButton("← Prev Beat")
         self.btn_prev_beat.clicked.connect(self._jump_to_prev_beat)
 
-        self._last_jump_ms: Optional[int] = None  # remembers last seek/jump target
 
 
 
@@ -451,8 +451,6 @@ class MainWindow(QtWidgets.QMainWindow):
         self._moves_timer = QtCore.QTimer(self)
         self._moves_timer.timeout.connect(self._on_moves_tick)
         self._moves_schedule = []  # list of (start_ms, end_ms, move)
-        self._preview_t0_ms = 0    # wallclock ms when preview started
-        self._sequence_start_ms = 0
         self._saved_overlay = None  # to restore user's editing pose afterwards
 
         # scrubbing state
@@ -533,20 +531,22 @@ class MainWindow(QtWidgets.QMainWindow):
 
         self.resize(1100, 720)
 
-        # Optional small drift corrector to resync audio to video every second
-        self._drift_timer = QtCore.QTimer(self)
-        self._drift_timer.timeout.connect(self._correct_av_drift)
-        self._drift_timer.start(1000)
+    def _present_frame(self, frame):
+        # Paused editor seeks and AI sampling use OpenCV for immediate random access.
+        if self.player.isPlaying() and frame.isValid():
+            self.canvas.show_video_frame(frame)
 
-    # ----- Transport / Keys -----
+    def _media_status(self, status):
+        if status == QMediaPlayer.MediaStatus.EndOfMedia and self._moves_previewing:
+            self._stop_moves_preview()
+
     def _toggle_play(self):
         if not self.canvas.cap:
             return
-        self.canvas.toggle_play()
-        if self.canvas.playing:
-            self.player.play()
-        else:
+        if self.player.isPlaying():
             self.player.pause()
+        else:
+            self.player.play()
 
     # ----- Preview schedule (explicit times) -----
     def _build_moves_schedule(self) -> List[Tuple[int,int,Move]]:
@@ -563,19 +563,7 @@ class MainWindow(QtWidgets.QMainWindow):
         return blocks
     
     def _current_clock_ms(self) -> int:
-        """Best-effort current media time in ms (prefers audio, falls back to video, then last jump)."""
-        vid = getattr(self.canvas, "current_ms", 0) or 0
-        aud = self.player.position() if self.player is not None else -1
-        # Prefer audio clock if valid; it usually tracks setPosition precisely.
-        if aud >= 0:
-            now = aud
-        else:
-            now = vid
-        # If we recently jumped and clocks haven't caught up, trust our last jump if it's later.
-        if self._last_jump_ms is not None and self._last_jump_ms > now - 2:
-            now = self._last_jump_ms
-        return int(max(0, now))
-
+        return max(0, self.player.position())
 
     def _all_beat_times_ms(self) -> list[int]:
         """Return all beat times (ms) in [first_beat, video_end)."""
@@ -606,7 +594,7 @@ class MainWindow(QtWidgets.QMainWindow):
 
         # Prep
         app = QtWidgets.QApplication.instance()
-        was_playing = self.canvas.playing
+        was_playing = self.player.isPlaying()
         if was_playing:
             self._toggle_play()  # pause both audio & video
 
@@ -707,7 +695,6 @@ class MainWindow(QtWidgets.QMainWindow):
         self.canvas.seek_ms(target_ms)
         if self.player is not None:
             self.player.setPosition(target_ms)
-        self._last_jump_ms = target_ms
         self.status.showMessage(f"Jumped to next beat: {target_ms} ms")
 
         # ----- Beat jumping -----
@@ -734,7 +721,6 @@ class MainWindow(QtWidgets.QMainWindow):
         self.canvas.seek_ms(target_ms)
         if self.player is not None:
             self.player.setPosition(target_ms)
-        self._last_jump_ms = target_ms
         self.status.showMessage(f"Jumped to previous beat: {target_ms} ms")
 
 
@@ -824,19 +810,11 @@ class MainWindow(QtWidgets.QMainWindow):
 
         # Compute full sequence bounds and seek everything to start
         seq_start, _seq_end = self._sequence_bounds(self._moves_schedule)
-        self._sequence_start_ms = seq_start
         self.canvas.seek_ms(seq_start)
         if self.player is not None:
             self.player.setPosition(seq_start)
 
-        # Start video+audio if not already playing
-        if not self.canvas.playing:
-            self.canvas.toggle_play()
-        if self.player is not None:
-            self.player.play()
-
-        # Start timing
-        self._preview_t0_ms = int(time.time() * 1000)
+        self.player.play()
         self._moves_previewing = True
         self.btn_preview_moves.setText("■ Stop Preview")
         self.status.showMessage("Playing moves preview...")
@@ -849,10 +827,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.status.showMessage("Preview stopped.")
 
         # Pause playback (leave where it ended)
-        if self.canvas.playing:
-            self.canvas.toggle_play()
-        if self.player is not None:
-            self.player.pause()
+        self.player.pause()
 
         # Restore editor overlay pose
         if self._saved_overlay is not None:
@@ -865,11 +840,7 @@ class MainWindow(QtWidgets.QMainWindow):
         if not self._moves_previewing or not self._moves_schedule:
             return
 
-        # Derive current video time (prefer the actual video clock)
         vid_ms = self.canvas.current_ms
-        if vid_ms <= 0 and self._sequence_start_ms:
-            now = int(time.time() * 1000)
-            vid_ms = self._sequence_start_ms + (now - self._preview_t0_ms)
 
         # Find active block
         active = None
@@ -952,11 +923,14 @@ class MainWindow(QtWidgets.QMainWindow):
     def _open_video(self):
         path, _ = QtWidgets.QFileDialog.getOpenFileName(self, "Open Video", "", "Video Files (*.mp4 *.mov *.avi)")
         if not path: return
-        self.canvas.load_video(path)
-        # hook audio to same file
+        if self._moves_previewing:
+            self._stop_moves_preview()
+        self.player.pause()
+        if not self.canvas.load_video(path):
+            return
         self.player.setSource(QUrl.fromLocalFile(path))
-        # keep position aligned on fresh load
         self.player.setPosition(0)
+        self._sync_slider()
         self._update_grid()
 
     def _update_grid(self):
@@ -1081,7 +1055,6 @@ class MainWindow(QtWidgets.QMainWindow):
         self.canvas.seek_ms(target_ms)
         if self.player is not None:
             self.player.setPosition(target_ms)
-        self._last_jump_ms = target_ms
 
 
     def _slider_released(self):
@@ -1097,13 +1070,6 @@ class MainWindow(QtWidgets.QMainWindow):
         if self.player is not None:
             self.player.setPosition(target_ms)
 
-    # ----- Drift corrector (optional) -----
-    def _correct_av_drift(self):
-        if not self.canvas.cap: return
-        vid_ms = self.canvas.current_ms
-        aud_ms = self.player.position()
-        if abs(vid_ms - aud_ms) > 80:  # >80 ms drift -> correct
-            self.player.setPosition(vid_ms)
 
 def main():
     app = QtWidgets.QApplication(sys.argv)

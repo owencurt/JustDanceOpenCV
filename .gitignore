@@ -30,3 +30,12 @@ recordings/
 # Editors/IDE
 .vscode/
 .idea/
+
+# Browser dependencies and build output
+node_modules/
+frontend/dist/
+!frontend/src/assets/stage.jpg
+
+# Local generated charts and the original song artwork
+.groove/
+!frontend/src/assets/disco.jpg

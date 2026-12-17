@@ -3,7 +3,24 @@
 ## Purpose
 This project is a **camera-based Just Dance prototype** that uses MediaPipe BlazePose + OpenCV to compare a player's live pose against authored choreography and award per-move scores.
 
-## High-level architecture
+## Browser player
+
+The active browser game is Groove. React manages the chart queue, pose guide,
+optional webcam, local video selection, countdown and transport. One video
+element supplies both picture and sound. Its current time is sampled at webcam
+capture and sent as `media_ms` over the WebSocket with `clock: "media"`.
+The browser requests grouped movement scoring with `grouped: true`. Uploaded
+videos go to `/ws/analyze` for local extraction. Each successful analysis publishes a song
+folder in `.groove/charts/` with the source video, chart, metadata and optional cover.
+The catalog at `/api/charts` includes these songs. The browser streams saved
+videos from `/api/songs/{key}/video` and reuses the key for scoring and display. Both the UI and
+scorer use `backend/routine.py` for the same movement boundaries and bonus
+weights. The player mirrors the coach. Each group produces one rating. The
+original per-pose scorer and monotonic clock remain available for older clients.
+The dense chart animates the guide and the scoring chart drives previews. The editor uses Qt audio and video outputs on a
+shared clock and OpenCV for random access.
+
+## Desktop architecture
 - **`pose_author_editor.py`**: PyQt6 tool for authoring choreography JSON from a source video.
 - **`blazepose_webcam.py`**: real-time gameplay app (webcam input, target-pose rendering, scoring HUD).
 - **`scoring_engine.py`**: move-window evaluation engine (hit/hold classification, weighted aggregation, tiering).

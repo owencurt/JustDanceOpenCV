@@ -1,621 +1,236 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
-
-const POSE_CONNECTIONS = [
-  [11, 13], [13, 15], [12, 14], [14, 16],
-  [11, 12], [11, 23], [12, 24], [23, 24],
-  [23, 25], [24, 26], [25, 27], [26, 28],
-]
-
-const FEEDBACK_COLORS = {
-  perfect: '#50ff78',
-  great: '#50c8ff',
-  good: '#ffc850',
-  ok: '#f0b450',
-  miss: '#888',
-}
-
-const MEDIA_SYNC_TOLERANCE_SEC = 0.12
-const MOVE_TRANSITION_MS = 240
-const QUEUE_TRANSITION_MS = 260
-
-const clamp01 = (v) => Math.max(0, Math.min(1, v))
-const easeOutCubic = (t) => 1 - Math.pow(1 - clamp01(t), 3)
-const lerp = (a, b, t) => a + (b - a) * t
-
-const moveKey = (move, index = 0) => {
-  if (!move) return `none-${index}`
-  return `${move.name || 'move'}-${move.start_ms ?? index}`
-}
-
-function lerpNormPose(fromPose, toPose, t) {
-  const keys = new Set([
-    ...Object.keys(fromPose || {}),
-    ...Object.keys(toPose || {}),
-  ])
-  const out = {}
-  keys.forEach((key) => {
-    const from = fromPose?.[key]
-    const to = toPose?.[key]
-    if (from && to) {
-      out[key] = [lerp(from[0], to[0], t), lerp(from[1], to[1], t)]
-      return
-    }
-    out[key] = to || from
-  })
-  return out
-}
-
-function drawRoundedRect(ctx, x, y, w, h, r) {
-  const radius = Math.min(r, w / 2, h / 2)
-  ctx.beginPath()
-  ctx.moveTo(x + radius, y)
-  ctx.lineTo(x + w - radius, y)
-  ctx.quadraticCurveTo(x + w, y, x + w, y + radius)
-  ctx.lineTo(x + w, y + h - radius)
-  ctx.quadraticCurveTo(x + w, y + h, x + w - radius, y + h)
-  ctx.lineTo(x + radius, y + h)
-  ctx.quadraticCurveTo(x, y + h, x, y + h - radius)
-  ctx.lineTo(x, y + radius)
-  ctx.quadraticCurveTo(x, y, x + radius, y)
-  ctx.closePath()
-}
-
-function drawNormPose(ctx, normXY, x, y, w, h, { lineColor = '#ddd', pointColor = '#ffc800' } = {}) {
-  if (!normXY) return
-  const pts = {}
-  Object.entries(normXY).forEach(([k, [nx, ny]]) => {
-    const idx = Number(k)
-    pts[idx] = [x + nx * w, y + ny * h]
-  })
-
-  ctx.strokeStyle = lineColor
-  ctx.lineWidth = 2
-  POSE_CONNECTIONS.forEach(([a, b]) => {
-    if (!pts[a] || !pts[b]) return
-    ctx.beginPath()
-    ctx.moveTo(...pts[a])
-    ctx.lineTo(...pts[b])
-    ctx.stroke()
-  })
-
-  ctx.fillStyle = pointColor
-  Object.values(pts).forEach(([px, py]) => {
-    ctx.beginPath()
-    ctx.arc(px, py, 3, 0, Math.PI * 2)
-    ctx.fill()
-  })
-}
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { Check, Maximize, Minimize, Pause, Play, Upload, RotateCcw, Settings, Star, X } from 'lucide-react'
+import { SongLibrary } from './SongLibrary'
+import { Pose } from './Poses'
+import { Camera, CameraButton, IconButton, Results, Runway, Score, SongInfo, Volume } from './Hud'
+import { formatTime, guideAt, useChart } from './charts'
+import { useCamera, useScoring } from './useScoring'
+import { usePlayback } from './usePlayback'
+import { useAnalysis, useCoverFrame } from './useAnalysis'
 
 export default function App() {
-  const videoRef = useRef(null)
-  const audioRef = useRef(null)
-  const canvasRef = useRef(null)
-  const captureRef = useRef(document.createElement('canvas'))
-  const wsRef = useRef(null)
-  const sendBusyRef = useRef(false)
-  const inFlightSocketRef = useRef(null)
-  const serverFrameRef = useRef(null)
-  const mediaUrlRef = useRef('')
-  const audioEnabledRef = useRef(true)
-  const currentMoveRef = useRef(null)
-  const previousMoveRef = useRef(null)
-  const moveTransitionStartRef = useRef(performance.now())
-  const queueTransitionRef = useRef({
-    fromKeys: [],
-    toKeys: [],
-    startAt: performance.now(),
+  const [catalog, setCatalog] = useState(null)
+  const [selection, setSelection] = useState(null)
+  const [upload, setUpload] = useState(null)
+  const [mode, setMode] = useState('manual')
+  const [coach, setCoach] = useState(false)
+  const [countIn, setCountIn] = useState(true)
+  const [fullscreen, setFullscreen] = useState(false)
+  const file = useRef(null)
+  const dialog = useRef(null)
+  const camera = useCamera()
+  const [songs, setSongs] = useState([])
+  const onSaved = useCallback(saved => {
+    setSongs(previous => [saved, ...previous.filter(item => item.key !== saved.key)])
+    setUpload(saved)
+  }, [])
+  const analysis = useAnalysis(upload, mode === 'auto', onSaved)
+  const scoring = selection?.scoring ?? catalog?.default_scoring
+  const display = selection?.display ?? catalog?.default_choreo
+  const meta = catalog?.chart_meta[display]
+  const song = catalog?.chart_meta[scoring]?.media_url === meta?.media_url
+    ? catalog?.chart_meta[scoring] : meta
+  const key = mode === 'auto' ? upload?.key : mode === 'manual' ? scoring : null
+  const displayKey = mode === 'manual' ? display : key
+  const chart = useChart(key)
+  const guide = useChart(displayKey !== key && displayKey)
+  const groups = chart?.groups || []
+  const poses = guide?.moves || chart?.moves || []
+  const generating = mode === 'auto' && !upload?.key && !analysis.error
+  const chartLength = Math.max(poses.at(-1)?.start_ms ?? 0, groups.at(-1)?.end_ms ?? 0)
+  const src = upload?.url || meta?.media_url
+  const player = usePlayback(src, poses.length ? chartLength / 1000 + 1 : 0, upload, countIn)
+  const { phase, time, length, hasVideo } = player
+  const tracking = useScoring(camera, groups.length ? key : null, displayKey, player.getTime, phase, player.round)
+  const sampledFrame = useCoverFrame(upload?.cover ? null : upload, length)
+  const coverFrame = upload?.cover || sampledFrame
+  const title = upload ? upload.title.replace(/_+/g, ' ') : song?.title || 'Groove'
+  const idle = phase === 'idle'
+  const playing = phase === 'playing'
+  const finished = phase === 'finished'
+  const paused = phase === 'paused'
+  const showCoach = poses.length > 0 && (coach || !hasVideo)
+  const aspect = guide?.aspect || chart?.aspect
+  const current = showCoach && guideAt(poses, time * 1000, aspect)
+  const ready = length > 0 && !generating && (!key || !!chart) && !(upload && player.failed)
+  const scored = groups.length > 0 && tracking.connection === 'online'
+  const error = upload && player.failed ? 'Can’t play this file. Try an H.264 MP4 with AAC audio.'
+    : mode === 'auto' && analysis.error ? analysis.error
+    : chart?.error ? 'No moves found. Try a video with one dancer in view.'
+    : camera.status === 'blocked' ? 'Allow camera access in your browser to get scored.'
+    : !upload && catalog && !hasVideo ? poses.length ? 'Video unavailable. Practice the poses silently or upload a video.' : 'Upload a video to start.'
+    : null
+
+  function openSettings() {
+    if (playing || phase === 'countdown') player.toggle()
+    dialog.current.showModal()
+  }
+
+  function expand() {
+    setFullscreen(!fullscreen)
+    if (document.fullscreenElement) document.exitFullscreen()
+    else if (!fullscreen && document.fullscreenEnabled) {
+      document.documentElement.requestFullscreen().catch(() => {
+        // Keep the expanded layout in embedded browsers that deny native fullscreen.
+      })
+    }
+  }
+
+  useEffect(() => {
+    const controller = new AbortController()
+    fetch('/api/charts', { signal: controller.signal })
+      .then(response => response.json())
+      .then(data => {
+        const { charts, default_scoring, default_choreo } = data
+        setSongs(previous => [...previous, ...(data.songs || []).filter(item =>
+          !previous.some(existing => existing.key === item.key))])
+        setCatalog({ ...data,
+          default_scoring: charts.includes(default_scoring) ? default_scoring : charts[0],
+          default_choreo: charts.includes(default_choreo) ? default_choreo : charts[0] })
+      })
+      .catch(error => {
+        if (error.name !== 'AbortError') setCatalog({ charts: [], chart_meta: {} })
+      })
+    return () => controller.abort()
+  }, [])
+
+  const localUrl = upload?.file && upload.url
+  useEffect(() => () => { if (localUrl) URL.revokeObjectURL(localUrl) }, [localUrl])
+
+  function selectSong(item) {
+    player.reset()
+    setUpload(item)
+    setMode(item ? 'auto' : 'manual')
+    setCoach(false)
+  }
+
+  useEffect(() => {
+    const listener = () => setFullscreen(!!document.fullscreenElement)
+    document.addEventListener('fullscreenchange', listener)
+    return () => document.removeEventListener('fullscreenchange', listener)
+  }, [])
+
+  useEffect(() => {
+    function keyboard(e) {
+      if (dialog.current.open || e.altKey || e.ctrlKey || e.metaKey || e.repeat) return
+      if (e.target.matches('input,select') && e.code !== 'Space') return
+      if (e.code === 'Space' && !e.target.matches('button') && ready) player.toggle()
+      else if (e.code === 'KeyM') player.toggleMute()
+      else if (e.code === 'KeyR') player.reset()
+      else if (e.code === 'KeyF') expand()
+      else if (e.code === 'Escape' && fullscreen && !document.fullscreenElement) setFullscreen(false)
+      else return
+      e.preventDefault()
+    }
+    document.addEventListener('keydown', keyboard)
+    return () => document.removeEventListener('keydown', keyboard)
   })
 
-  const [status, setStatus] = useState('Connecting...')
-  const [charts, setCharts] = useState([])
-  const [chartMeta, setChartMeta] = useState({})
-  const [scoringChart, setScoringChart] = useState('ymca.json')
-  const [choreoChart, setChoreoChart] = useState('ymca_extra.json')
-  const [audioEnabled, setAudioEnabled] = useState(true)
-  const [audioStatus, setAudioStatus] = useState('Audio follows the chart media when available.')
+  const start = <button className="start" onClick={player.toggle} disabled={!ready}>
+    <Play fill="currentColor" />{finished ? 'Dance again' : paused ? 'Resume' :
+      mode === 'practice' || (upload && (analysis.error || chart?.error)) ? 'Practice' : 'Start dancing'}
+  </button>
+  return <main className={phase + (upload ? ' uploaded' : '') + (fullscreen ? ' expanded' : '')}>
+    <section className="stage" aria-label="Dance stage">
+      <video key={src} {...player.videoProps}
+        className={hasVideo && (idle ? upload : !showCoach) ? 'visible' : ''} />
+      {idle && upload && coverFrame && <img className="still" src={coverFrame} alt="" />}
+      {!idle && showCoach && <div className="guide">
+        {current ? <Pose move={current} aspect={aspect} /> : 'Get ready'}
+      </div>}
+    </section>
 
-  const canSendFrames = useMemo(() => !!wsRef.current && wsRef.current.readyState === WebSocket.OPEN, [status])
-  const mediaUrl = chartMeta[choreoChart]?.media_url || ''
+    <header>
+      {idle && <div className="brand">Groove<Star fill="currentColor" strokeWidth={0} /></div>}
+      {playing && scored && <Score frame={tracking.frame} time={time} />}
+      <div className="tools">
+        <input type="file" accept="video/*" ref={file} hidden onChange={e => {
+          const blob = e.target.files[0]
+          if (blob) selectSong({ url: URL.createObjectURL(blob), file: blob, title: blob.name.replace(/\.[^.]+$/, '') })
+          e.target.value = ''
+        }} />
+        {idle && <button className="outline upload" onClick={() => file.current.click()}><Upload />Upload video</button>}
+        {playing && <IconButton label="Pause" onClick={player.toggle}><Pause fill="currentColor" /></IconButton>}
+        {(playing || phase === 'countdown') && <IconButton label="Back to song" onClick={player.reset}><X /></IconButton>}
+        <IconButton label="Settings" onClick={openSettings}><Settings /></IconButton>
+        <IconButton label={fullscreen ? 'Exit fullscreen' : 'Fullscreen'} onClick={expand}>
+          {fullscreen ? <Minimize /> : <Maximize />}
+        </IconButton>
+      </div>
+    </header>
 
-  useEffect(() => {
-    mediaUrlRef.current = mediaUrl
-  }, [mediaUrl])
+    {idle && <section className="song">
+      <h1 title={title} className={title.length > 4 ? 'long' : ''}>{title}</h1>
+      <SongInfo bpm={mode === 'manual' ? song?.bpm : null} length={length} groups={groups} />
+      {generating && !player.failed ? <div className="analysis" role="status">
+        <strong>Mapping your moves <span>{analysis.progress ?? 0}%</span></strong>
+        <progress max="100" value={analysis.progress ?? 0} />
+        <button onClick={() => setMode('practice')}>Skip and practice</button>
+      </div> : start}
+      <CameraButton camera={camera} />
+      {error && <div className="notice" role="status">{error}
+        {mode === 'auto' && analysis.error && !player.failed &&
+          <button onClick={() => setUpload({ ...upload })}>Retry</button>}
+      </div>}
+    </section>}
 
-  useEffect(() => {
-    audioEnabledRef.current = audioEnabled
-  }, [audioEnabled])
+    {idle && <SongLibrary chartTitle={song?.title} songs={songs} selected={upload}
+      onSelect={selectSong} onUpload={() => file.current.click()} />}
+    {playing && <Runway groups={groups} poses={poses} aspect={aspect} time={time} />}
+    <Camera camera={camera} tracking={tracking} />
+    {phase === 'countdown' && <div className="overlay countdown"><strong key={player.count}>{player.count}</strong>
+      <button className="outline" onClick={player.reset}>Cancel</button>
+    </div>}
+    {(paused || finished) && <section className="overlay">
+      {finished ? <Results groups={groups} frame={tracking.frame} scored={scored} /> :
+        <h2>{player.blocked ? 'Resume to play' : 'Paused'}</h2>}
+      {start}
+      <button className="outline" onClick={player.reset}><RotateCcw />Back to song</button>
+      {paused && <CameraButton camera={camera} />}
+    </section>}
 
-  const seekAndPause = (targetSec = 0) => {
-    const media = audioRef.current
-    const activeMediaUrl = mediaUrlRef.current
-    if (!media || !activeMediaUrl) return
+    <footer>
+      {(playing || paused) && <div className="timeline">
+        <span>{formatTime(time)}</span>
+        <input type="range" aria-label="Video position" title="Seek and reset score" min="0"
+          max={length} step="0.01" value={time}
+          style={{ '--fill': (length ? 100 * time / length : 0) + '%' }}
+          onChange={event => player.seek(+event.target.value)} />
+        <span>{formatTime(length)}</span>
+      </div>}
+      <Volume player={player} />
+    </footer>
 
-    const clampedTarget = Math.max(0, targetSec)
-    try {
-      if (Math.abs((media.currentTime || 0) - clampedTarget) > 0.05) {
-        media.currentTime = clampedTarget
-      }
-    } catch (_) {
-      // Metadata may not be available yet.
-    }
-    media.pause()
-  }
-
-  const syncAudioToFrame = (frame) => {
-    const media = audioRef.current
-    const activeMediaUrl = mediaUrlRef.current
-    if (!media || !activeMediaUrl || !frame) return
-
-    if (!audioEnabledRef.current) {
-      seekAndPause((frame.game_ts_ms || 0) / 1000)
-      return
-    }
-
-    if (frame.state === 'running') {
-      const targetSec = Math.max(0, (frame.game_ts_ms || 0) / 1000)
-      if (Math.abs((media.currentTime || 0) - targetSec) > MEDIA_SYNC_TOLERANCE_SEC) {
-        media.currentTime = targetSec
-      }
-      if (media.paused) {
-        media.play().catch(() => {
-          setAudioStatus('Audio blocked by browser autoplay policy. Click Audio Off/On, then Resume.')
-        })
-      }
-      return
-    }
-
-    if (frame.state === 'paused') {
-      seekAndPause((frame.game_ts_ms || 0) / 1000)
-      return
-    }
-
-    if (frame.state === 'countdown' || frame.state === 'idle') {
-      seekAndPause(0)
-    }
-  }
-
-  useEffect(() => {
-    fetch('/api/charts')
-      .then((r) => r.json())
-      .then((d) => {
-        setCharts(d.charts || [])
-        setChartMeta(d.chart_meta || {})
-        if (d.default_scoring) setScoringChart(d.default_scoring)
-        if (d.default_choreo) setChoreoChart(d.default_choreo)
-      })
-      .catch(() => setStatus('Backend unreachable'))
-  }, [])
-
-  useEffect(() => {
-    if (!mediaUrl) {
-      setAudioStatus('No chart media found. Gameplay runs without soundtrack.')
-      return
-    }
-    setAudioStatus(audioEnabled ? 'Audio enabled.' : 'Audio disabled.')
-  }, [audioEnabled, mediaUrl])
-
-  useEffect(() => {
-    const media = audioRef.current
-    if (!media) return
-
-    media.pause()
-    media.load()
-
-    if (mediaUrl) {
-      setAudioStatus(audioEnabled ? 'Media loaded. Audio will start with gameplay.' : 'Media loaded. Audio is disabled.')
-    } else {
-      setAudioStatus('No chart media found. Gameplay runs without soundtrack.')
-    }
-  }, [mediaUrl, choreoChart, audioEnabled])
-
-  useEffect(() => {
-    let stream
-    async function setupMedia() {
-      stream = await navigator.mediaDevices.getUserMedia({
-        video: { width: 1280, height: 720, facingMode: 'user' },
-        audio: false,
-      })
-      if (videoRef.current) {
-        videoRef.current.srcObject = stream
-        await videoRef.current.play()
-      }
-    }
-
-    setupMedia().catch((err) => {
-      setStatus(`Camera error: ${err.message}`)
-    })
-
-    return () => {
-      if (stream) stream.getTracks().forEach((t) => t.stop())
-    }
-  }, [])
-
-  const connectSocket = () => {
-    if (wsRef.current) {
-      wsRef.current.close()
-    }
-
-    sendBusyRef.current = false
-    inFlightSocketRef.current = null
-
-    const scheme = window.location.protocol === 'https:' ? 'wss' : 'ws'
-    const url = `${scheme}://${window.location.host}/ws/game`
-    const ws = new WebSocket(url)
-
-    ws.onopen = () => {
-      sendBusyRef.current = false
-      inFlightSocketRef.current = null
-      setStatus('Connected')
-      ws.send(JSON.stringify({
-        scoring_chart: scoringChart,
-        choreo_chart: choreoChart,
-      }))
-    }
-
-    ws.onmessage = (evt) => {
-      const data = JSON.parse(evt.data)
-      if (data.type === 'ready') {
-        setStatus(`Ready (${data.state})`)
-      } else if (data.type === 'frame_result') {
-        const nextMoveKey = moveKey(data.current_move)
-        const prevMoveKey = moveKey(currentMoveRef.current)
-        if (nextMoveKey !== prevMoveKey) {
-          previousMoveRef.current = currentMoveRef.current
-          currentMoveRef.current = data.current_move
-          moveTransitionStartRef.current = performance.now()
-        }
-
-        const nextQueueKeys = (data.upcoming_moves || []).map((m, i) => moveKey(m, i))
-        const activeQueueKeys = queueTransitionRef.current.toKeys
-        if (nextQueueKeys.join('|') !== activeQueueKeys.join('|')) {
-          queueTransitionRef.current = {
-            fromKeys: activeQueueKeys.length ? activeQueueKeys : nextQueueKeys,
-            toKeys: nextQueueKeys,
-            startAt: performance.now(),
-          }
-        }
-        serverFrameRef.current = data
-        syncAudioToFrame(data)
-      } else if (data.type === 'ack') {
-        setStatus(`State: ${data.state}`)
-      } else if (data.type === 'error') {
-        setStatus(`Error: ${data.error}`)
-      }
-
-      if (inFlightSocketRef.current === ws) {
-        sendBusyRef.current = false
-        inFlightSocketRef.current = null
-      }
-    }
-
-    ws.onclose = () => {
-      if (inFlightSocketRef.current === ws) {
-        sendBusyRef.current = false
-        inFlightSocketRef.current = null
-      }
-      setStatus('Disconnected')
-    }
-
-    ws.onerror = () => {
-      if (inFlightSocketRef.current === ws) {
-        sendBusyRef.current = false
-        inFlightSocketRef.current = null
-      }
-    }
-
-    wsRef.current = ws
-  }
-
-  useEffect(() => {
-    connectSocket()
-    return () => wsRef.current?.close()
-  }, [scoringChart, choreoChart])
-
-  useEffect(() => {
-    const timer = setInterval(() => {
-      const ws = wsRef.current
-      const video = videoRef.current
-      if (!ws || ws.readyState !== WebSocket.OPEN || !video) return
-      if (video.videoWidth === 0 || video.videoHeight === 0) return
-
-      if (sendBusyRef.current) {
-        if (inFlightSocketRef.current !== ws) {
-          sendBusyRef.current = false
-          inFlightSocketRef.current = null
-        } else {
-          return
-        }
-      }
-
-      const c = captureRef.current
-      c.width = 640
-      c.height = 360
-      const cctx = c.getContext('2d')
-      cctx.drawImage(video, 0, 0, c.width, c.height)
-      const dataUrl = c.toDataURL('image/jpeg', 0.6)
-      const imageB64 = dataUrl.split(',')[1]
-
-      sendBusyRef.current = true
-      inFlightSocketRef.current = ws
-      ws.send(JSON.stringify({ type: 'frame', image_b64: imageB64 }))
-    }, 66)
-
-    return () => clearInterval(timer)
-  }, [])
-
-  useEffect(() => {
-    let rafId
-    const render = () => {
-      const canvas = canvasRef.current
-      const video = videoRef.current
-      const frame = serverFrameRef.current
-      if (!canvas || !video) {
-        rafId = requestAnimationFrame(render)
-        return
-      }
-
-      const ctx = canvas.getContext('2d')
-      const W = canvas.width
-      const H = canvas.height
-      const now = performance.now()
-
-      const bg = ctx.createLinearGradient(0, 0, W, H)
-      bg.addColorStop(0, '#0d0f21')
-      bg.addColorStop(0.45, '#191334')
-      bg.addColorStop(1, '#0b1a2f')
-      ctx.fillStyle = bg
-      ctx.fillRect(0, 0, W, H)
-
-      const pulse = 0.5 + 0.5 * Math.sin(now / 380)
-      const stageW = W * 0.48
-      const stageH = H * 0.78
-      const stageX = W * 0.23
-      const stageY = H * 0.1
-      ctx.save()
-      ctx.globalAlpha = 0.92
-      drawRoundedRect(ctx, stageX, stageY, stageW, stageH, 24)
-      const stageGrad = ctx.createLinearGradient(stageX, stageY, stageX, stageY + stageH)
-      stageGrad.addColorStop(0, '#24154f')
-      stageGrad.addColorStop(1, '#111328')
-      ctx.fillStyle = stageGrad
-      ctx.fill()
-      ctx.strokeStyle = `rgba(126, 233, 255, ${0.35 + pulse * 0.25})`
-      ctx.lineWidth = 3
-      ctx.stroke()
-      ctx.restore()
-
-      const moveProgress = easeOutCubic((now - moveTransitionStartRef.current) / MOVE_TRANSITION_MS)
-      const blendedPose = lerpNormPose(
-        previousMoveRef.current?.norm_xy || currentMoveRef.current?.norm_xy,
-        currentMoveRef.current?.norm_xy,
-        moveProgress,
-      )
-
-      if (blendedPose) {
-        drawNormPose(
-          ctx,
-          blendedPose,
-          stageX + 45,
-          stageY + 62,
-          stageW - 90,
-          stageH - 140,
-          { lineColor: '#f0f5ff', pointColor: '#47ffd5' },
-        )
-      }
-
-      const nowLabelY = stageY + 36
-      ctx.fillStyle = '#7efff3'
-      ctx.font = '700 20px Inter, system-ui'
-      ctx.fillText('NOW', stageX + 28, nowLabelY)
-      ctx.fillStyle = '#ffffff'
-      ctx.font = '700 34px Inter, system-ui'
-      ctx.fillText(frame?.current_move?.name || 'Get Ready', stageX + 28, nowLabelY + 36)
-
-      const cardW = 265
-      const cardH = 118
-      const queueX = W - cardW - 24
-      const queueY = 82
-      const queueGap = 16
-      const currentQueue = frame?.upcoming_moves || []
-      const prevQueue = queueTransitionRef.current.fromKeys
-      const queueProgress = easeOutCubic((now - queueTransitionRef.current.startAt) / QUEUE_TRANSITION_MS)
-
-      ctx.fillStyle = '#9ab2ff'
-      ctx.font = '700 18px Inter, system-ui'
-      ctx.fillText('UP NEXT', queueX, queueY - 20)
-
-      currentQueue.forEach((m, i) => {
-        const key = moveKey(m, i)
-        const prevIndex = prevQueue.indexOf(key)
-        const fromIndex = prevIndex === -1 ? -1 : prevIndex
-        const targetY = queueY + i * (cardH + queueGap)
-        const fromY = queueY + fromIndex * (cardH + queueGap)
-        const animatedY = lerp(fromY, targetY, queueProgress)
-        const isSoon = i === 0
-
-        ctx.save()
-        ctx.globalAlpha = fromIndex === -1 ? queueProgress : 1
-        drawRoundedRect(ctx, queueX, animatedY, cardW, cardH, 18)
-        const cardGrad = ctx.createLinearGradient(queueX, animatedY, queueX + cardW, animatedY + cardH)
-        cardGrad.addColorStop(0, isSoon ? '#33205e' : '#23253f')
-        cardGrad.addColorStop(1, isSoon ? '#4f2c95' : '#1a1d35')
-        ctx.fillStyle = cardGrad
-        ctx.fill()
-        ctx.strokeStyle = isSoon ? '#4affd7' : '#92a6d6'
-        ctx.lineWidth = isSoon ? 3 : 2
-        ctx.stroke()
-
-        drawNormPose(
-          ctx,
-          m.norm_xy,
-          queueX + 9,
-          animatedY + 9,
-          98,
-          cardH - 18,
-          { lineColor: isSoon ? '#f2f8ff' : '#bbc8e3', pointColor: isSoon ? '#40ffd0' : '#ffd36f' },
-        )
-
-        ctx.fillStyle = '#f7f8ff'
-        ctx.font = isSoon ? '700 23px Inter, system-ui' : '600 20px Inter, system-ui'
-        ctx.fillText(m.name || 'Move', queueX + 120, animatedY + 45)
-        const eta = Math.max(0, ((m.start_ms || 0) - (frame?.game_ts_ms || 0)) / 1000)
-        ctx.fillStyle = isSoon ? '#7ef9e1' : '#a4b0d5'
-        ctx.font = '600 16px Inter, system-ui'
-        ctx.fillText(isSoon ? `Next • ${eta.toFixed(1)}s` : `In ${eta.toFixed(1)}s`, queueX + 120, animatedY + 74)
-        ctx.restore()
-      })
-
-      const pipW = 360
-      const pipH = 202
-      const pipX = 16
-      const pipY = H - pipH - 16
-      ctx.save()
-      ctx.translate(pipX + pipW, pipY)
-      ctx.scale(-1, 1)
-      ctx.drawImage(video, 0, 0, pipW, pipH)
-      ctx.restore()
-
-      const lms = frame?.pose_landmarks
-      if (lms?.length) {
-        ctx.strokeStyle = '#f0f0f0'
-        ctx.lineWidth = 2
-        POSE_CONNECTIONS.forEach(([a, b]) => {
-          const pa = lms[a]
-          const pb = lms[b]
-          if (!pa || !pb) return
-          ctx.beginPath()
-          ctx.moveTo(pipX + pipW - pa.x * pipW, pipY + pa.y * pipH)
-          ctx.lineTo(pipX + pipW - pb.x * pipW, pipY + pb.y * pipH)
-          ctx.stroke()
-        })
-        ctx.fillStyle = '#4cff6a'
-        lms.forEach((p) => {
-          const x = pipX + pipW - p.x * pipW
-          const y = pipY + p.y * pipH
-          ctx.beginPath()
-          ctx.arc(x, y, 2.5, 0, Math.PI * 2)
-          ctx.fill()
-        })
-      }
-
-      ctx.fillStyle = '#fff'
-      ctx.font = '600 32px system-ui'
-      ctx.fillText(`Score: ${frame?.total_points ?? 0}`, 16, 42)
-
-      if (frame?.feedback) {
-        const tier = frame.feedback.tier
-        ctx.fillStyle = FEEDBACK_COLORS[tier] ?? '#fff'
-        ctx.font = '700 28px system-ui'
-        ctx.fillText(`${tier.toUpperCase()} +${Math.round(frame.feedback.move_score)}`, 16, 76)
-      }
-
-      if (frame?.state === 'countdown') {
-        const sec = Math.max(0, Math.ceil((frame.countdown_ms_left || 0) / 1000))
-        ctx.fillStyle = '#3cf078'
-        ctx.font = '700 36px system-ui'
-        ctx.fillText(`Starting in ${sec}...`, 16, 118)
-      } else if (frame?.state === 'idle') {
-        ctx.fillStyle = '#d0d0ff'
-        ctx.font = '600 30px system-ui'
-        ctx.fillText('Ready.', 16, 118)
-      } else if (frame?.state === 'paused') {
-        ctx.fillStyle = '#ffe066'
-        ctx.font = '700 34px system-ui'
-        ctx.fillText('PAUSED', 16, 118)
-      }
-
-      ctx.fillStyle = '#ccc'
-      ctx.font = '400 16px system-ui'
-      ctx.fillText('Browser mode: webcam in frontend, scoring in Python backend', 16, H - 16)
-
-      rafId = requestAnimationFrame(render)
-    }
-
-    rafId = requestAnimationFrame(render)
-    return () => cancelAnimationFrame(rafId)
-  }, [])
-
-  const sendCommand = (action) => {
-    if (!canSendFrames) return
-    wsRef.current.send(JSON.stringify({ type: 'command', action }))
-
-    if (action === 'start' || action === 'resume') {
-      const frame = serverFrameRef.current
-      if (frame) syncAudioToFrame(frame)
-    }
-
-    if (action === 'reset') {
-      seekAndPause(0)
-    }
-  }
-
-  const toggleAudio = () => {
-    const next = !audioEnabled
-    setAudioEnabled(next)
-
-    if (!next) {
-      seekAndPause((serverFrameRef.current?.game_ts_ms || 0) / 1000)
-      return
-    }
-
-    const frame = serverFrameRef.current
-    if (frame) {
-      syncAudioToFrame(frame)
-    }
-  }
-
-  return (
-    <div className="app">
-      <header className="toolbar">
-        <h1>JustDance Browser</h1>
-        <div className="selectors">
-          <label>Scoring chart
-            <select value={scoringChart} onChange={(e) => setScoringChart(e.target.value)}>
-              {charts.map((c) => <option key={`s-${c}`} value={c}>{c}</option>)}
-            </select>
-          </label>
-          <label>Display chart
-            <select value={choreoChart} onChange={(e) => setChoreoChart(e.target.value)}>
-              {charts.map((c) => <option key={`c-${c}`} value={c}>{c}</option>)}
-            </select>
-          </label>
-        </div>
-        <div className="controls">
-          <button onClick={() => sendCommand('start')}>Start</button>
-          <button onClick={() => sendCommand('pause')}>Pause</button>
-          <button onClick={() => sendCommand('resume')}>Resume</button>
-          <button onClick={() => sendCommand('reset')}>Reset</button>
-          <button onClick={connectSocket}>Reconnect</button>
-          <button className="audio-toggle" onClick={toggleAudio} disabled={!mediaUrl}>
-            Audio: {audioEnabled ? 'On' : 'Off'}
-          </button>
-        </div>
-        <p className="status">{status}</p>
-        <p className="status">Media: {mediaUrl || 'none'}</p>
-        <p className="status">{audioStatus}</p>
-      </header>
-
-      <canvas ref={canvasRef} width={1280} height={720} className="game-canvas" />
-      <video ref={videoRef} className="hidden-video" playsInline muted />
-      <video
-        ref={audioRef}
-        className="hidden-video"
-        src={mediaUrl || undefined}
-        playsInline
-        preload="auto"
-        onCanPlay={() => {
-          if (mediaUrlRef.current) {
-            setAudioStatus(audioEnabledRef.current ? 'Media can play. Audio will start with gameplay.' : 'Media can play. Audio is disabled.')
-          }
-        }}
-        onPlay={() => setAudioStatus('Audio is playing.')}
-        onPause={() => {
-          if (audioEnabledRef.current && serverFrameRef.current?.state === 'running') {
-            setAudioStatus('Audio paused unexpectedly. Browser policy or focus may have interrupted playback.')
-          }
-        }}
-        onError={() => setAudioStatus('Failed to load chart media file. Check path and file location.')}
-      />
-    </div>
-  )
+    <dialog ref={dialog} aria-labelledby="settings-heading">
+      <div className="dialog-heading"><h2 id="settings-heading">Settings</h2>
+        <IconButton label="Close settings" onClick={() => dialog.current.close()}><X /></IconButton></div>
+      {upload && <>
+        <div className="source"><strong>{upload.title}</strong>
+          <button onClick={() => selectSong(null)}>Use chart video</button></div>
+        <label className="select">Choreography
+          <select value={mode} onChange={e => { player.reset(); setMode(e.target.value) }}>
+            <option value="auto">Automatic</option>
+            <option value="manual" disabled={!scoring}>Saved charts</option>
+            <option value="practice">Practice only</option>
+          </select>
+        </label>
+        {mode === 'auto' && groups.length > 0 &&
+          <a href={'/api/routine/' + key} download={upload.title + '.json'}>Download choreography chart</a>}
+        <p>Automatic mode tracks one dancer on your local server. Completed videos and charts stay in My songs on this server.</p>
+      </>}
+      {mode === 'manual' && catalog?.charts.length > 0 && ['display','scoring'].map(k => <label className="select" key={k}>
+        {k === 'display' ? 'Display chart' : 'Scoring chart'}
+        <select value={k === 'display' ? display : scoring} onChange={e => {
+          player.reset()
+          setSelection({ scoring, display, [k]: e.target.value })
+        }}>{catalog.charts.map(name => <option key={name}>{name}</option>)}</select>
+      </label>)}
+      {mode !== 'practice' && <label><input type="checkbox" checked={coach}
+        onChange={e => setCoach(e.target.checked)} /> Show pose guide in place of video</label>}
+      <label><input type="checkbox" checked={countIn} onChange={e => setCountIn(e.target.checked)} /> Three-second countdown</label>
+      <p>Mirror the dancer. The cyan bar shows how closely your pose matches. Each full move earns a rating, and gold moves count double. Seeking resets your score.</p>
+      <p>Space to play or pause · M to mute · R to reset · F for fullscreen</p>
+      <button className="start" onClick={() => dialog.current.close()}><Check /> Done</button>
+    </dialog>
+  </main>
 }
