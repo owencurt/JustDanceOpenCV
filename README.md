@@ -1,15 +1,13 @@
 <div align="center">
 
-# GROOVE ✦
-
-### Your videos. Your moves. Your dance floor.
+# JustDanceOpenCV
 
 A camera-powered dance game that turns a video into a playable routine.
-Follow along in your browser, see your moves come to life, and get scored as you dance.
+Play along in your browser with webcam pose tracking and per-move scoring.
 
 **React + Vite** · **Python + FastAPI** · **MediaPipe + OpenCV**
 
-[Get started](#get-started) · [How it works](#how-it-works) · [Tech stack](#tech-stack) · [Controls](#controls)
+[Watch the demo](#see-it-in-action) · [Get started](#get-started) · [How it works](#how-it-works) · [Tech stack](#tech-stack) · [Controls](#controls)
 
 </div>
 
@@ -17,13 +15,15 @@ Follow along in your browser, see your moves come to life, and get scored as you
 
 ## See it in action
 
-**Demo video coming soon.** The demo will show a video being turned into a routine, followed by a dance with live camera tracking and scoring.
+[![Watch the gameplay demo](docs/demo-preview.jpg)](https://github.com/owencurt/JustDanceOpenCV/blob/main/docs/demo.mp4)
 
-## Make any room a dance floor
+[Watch the 34-second demo](https://github.com/owencurt/JustDanceOpenCV/blob/main/docs/demo.mp4) — webcam tracking, automatic choreography, gold moves, and live scoring. The final score is illustrative.
 
-Groove is a Just Dance-inspired prototype built around a simple idea: bring your own dance video and play along. Upload a clip, let Groove map the dancer's poses, and follow the routine on screen. Turn on your camera to get feedback as you move, or practice without a score.
+## About the project
 
-- **Bring your own video.** Groove analyzes one dancer and automatically creates a choreography chart.
+A Just Dance-inspired prototype that turns dance videos into playable routines. Upload a clip, let the app map the dancer's poses, and follow the routine on screen. Turn on your camera to get feedback as you move, or practice without a score.
+
+- **Bring your own video.** The app analyzes one dancer and automatically creates a choreography chart.
 - **Dance with feedback.** See your camera and tracked skeleton alongside move ratings, streaks, stars, and a running score.
 - **Follow the next move.** On-screen pose guides show the current movement and what's coming up. Gold moves count double.
 - **Build a local library.** Successfully analyzed videos and charts appear in **My songs**, ready to play again.
@@ -44,7 +44,7 @@ Groove is a Just Dance-inspired prototype built around a simple idea: bring your
   Choreography chart          Ratings, score & stars
 ```
 
-Groove samples poses from the uploaded video and groups them into movements. During play, the browser sends camera frames and the current playback time to the local Python server. MediaPipe tracks the player, and the scoring system compares their pose and movement against the routine. The browser displays the result as each move finishes.
+The app samples poses from the uploaded video and groups them into movements. During play, the browser sends camera frames and the current playback time to the local Python server. MediaPipe tracks the player, and the scoring system compares their pose and movement against the routine. The browser displays the result as each move finishes.
 
 For the best results, use a video with one dancer whose arms, torso, and legs stay visible. Crowds, cuts, and occluded limbs can make tracking less reliable. H.264 MP4 with AAC audio is a good starting format; videos can be up to **2 GiB** and **30 minutes**. If analysis doesn't work, you can still choose **Skip and practice**.
 
@@ -84,7 +84,7 @@ models/pose_landmarker_full.task
 
 The model is needed for automatic choreography and camera scoring. It is not included in the repository.
 
-### 3. Start Groove
+### 3. Start the app
 
 On macOS or Linux, start both servers with:
 
@@ -114,7 +114,7 @@ npm run dev -- --host 127.0.0.1 --port 5173
 
 ### 4. Play
 
-1. Select **Upload video** and choose a dance clip. Wait for Groove to map the moves, or skip analysis to practice without scoring.
+1. Select **Upload video** and choose a dance clip. Wait for the app to map the moves, or skip analysis to practice without scoring.
 2. Select **Enable camera** and allow access if you want to be scored.
 3. Select **Start dancing** and mirror the dancer on screen.
 4. Find your analyzed videos under **My songs** the next time you play.
@@ -165,14 +165,6 @@ cd frontend && npm run build
 
 ## Local data & privacy
 
-Uploaded videos, generated charts, metadata, and cover images are saved under `.groove/charts/` on the machine running the server; that folder is ignored by Git. Saved videos use disk space in addition to their charts and covers. With the camera enabled, compressed frames are sent to the local Python server for scoring. Groove does not request microphone access.
+Uploaded videos, generated charts, metadata, and cover images are saved in the local song cache on the machine running the server. That folder is ignored by Git. Saved videos use disk space in addition to their charts and covers. With the camera enabled, compressed frames are sent to the local Python server for scoring. The app does not request microphone access.
 
 The development server is intended for local use. Anyone who can access the backend can browse and play its saved library, so keep it bound to your own machine.
-
----
-
-<div align="center">
-
-Built for the joy of moving. ✦
-
-</div>
